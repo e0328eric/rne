@@ -118,7 +118,7 @@ def check_command_line(exe, temporary):
     for args, message in invalid:
         assert message in run(*args, status=2), args
 
-    assert {str(p.relative_to(root)): p.read_text() for p in root.rglob('*') if p.is_file()} == originals
+    assert {p.relative_to(root).as_posix(): p.read_text() for p in root.rglob('*') if p.is_file()} == originals
     run('--apply', '--apply', '--yes', '--yes', '-s', 'draft', '-w', 'final')
     assert (root / 'final1.txt').read_text() == 'one'
     assert (root / 'final2.TXT').read_text() == 'two'
@@ -247,31 +247,58 @@ def check_review_terminal(exe, temporary):
         env={**os.environ, 'TERM': 'xterm-256color'},
     )
     pending = b''
-    frame = re.compile(rb'\x1b\[1;1H(.*?)\x1b\[\?25[hl]', re.DOTALL)
+    # A frame ends after its last row, including when an overlay hides the caret.
+    frame = re.compile(rb'\x1b\[1;1H(.*?\x1b\[32;1H.*?)\x1b\[0m', re.DOTALL)
     controls = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
+    visibility = re.compile(rb'\x1b\[\?25([hl])')
+    show = re.compile(rb'\x1b\[\?25h')
+    cursor_visible = True
 
-    def wait_for(predicate):
+    def receive(pattern, deadline):
         nonlocal pending
-        deadline = time.monotonic() + 5
-        last = ''
         while time.monotonic() < deadline:
-            match = frame.search(pending)
+            match = pattern.search(pending)
             if match:
-                last = controls.sub(b'', match[1]).decode('utf-8')
+                prefix = pending[:match.start()]
                 pending = pending[match.end():]
-                if predicate(last):
-                    return last
-                continue
-            assert process.poll() is None, (process.returncode, last, pending)
+                return prefix, match
+            assert process.poll() is None, (process.returncode, pending)
             if select.select([master], [], [], 0.05)[0]:
                 pending += os.read(master, 65536)
-        raise AssertionError(('terminal did not reach expected state', last, pending))
+        raise AssertionError(('terminal did not emit expected output', pattern, pending))
+
+    def wait_for(predicate=None):
+        nonlocal cursor_visible
+        deadline = time.monotonic() + 5
+        while True:
+            prefix, match = receive(frame, deadline)
+            for change in visibility.finditer(prefix):
+                cursor_visible = change[1] == b'h'
+            assert not cursor_visible, 'cursor was visible when painting began'
+            assert not show.search(match[1]), 'cursor became visible while painting'
+            text = controls.sub(b'', match[1]).decode('utf-8')
+            if predicate is None or predicate(text):
+                return text
+
+    def expect_find_caret(column):
+        nonlocal cursor_visible
+        before_show, _ = receive(show, time.monotonic() + 5)
+        assert before_show == f'\x1b[6;{column}H'.encode(), ('incorrect caret position', before_show)
+        cursor_visible = True
 
     def send(data):
         os.write(master, data)
 
     try:
         wait_for(lambda text: 'RENAMING STUDIO' in text)
+        expect_find_caret(5)
+        # Send hover, drag and release before typing. Only the edit should draw a frame.
+        send(b'\x1b[<35;10;6M\x1b[<32;11;6M\x1b[<0;11;6mx')
+        assert 'Text or regular expression…' not in wait_for(), 'passive mouse report repainted Find'
+        expect_find_caret(6)
+        send(b'\x7f')
+        wait_for(lambda text: 'Text or regular expression…' in text)
+        expect_find_caret(5)
         # Find is initially focused. Exercise Korean UTF-8 input and the F9 sequence.
         search = '2번 배우 고세구'.encode('utf-8')
         send(search)
@@ -315,7 +342,7 @@ def main():
         binaries = []
         for name, source in [('rne', ROOT / 'main.glo'), ('core', ROOT / 'tests/core.glo')]:
             executable = temporary / name
-            command = [args.compiler, '-O3', str(source), '--cache-dir',
+            command = [args.compiler, 'compile', '-O3', str(source), '--cache-dir',
                        str(temporary / 'cache'), '-o', str(executable)]
             if args.std:
                 command += ['--std', str(args.std.resolve())]

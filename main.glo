@@ -135,14 +135,14 @@ rne_run :: (app: *Rne_App) -> s32 {
                 }
                 if dirty && !pasted {
                     caret := rne_render(app, &canvas);
-                    if canvas.render_at(&session, 0, 0) == {
-                        case .Err;
-                            return 1;
-                        else;
+                    // Painting moves the terminal cursor through the canvas.
+                    // Reveal it only after it is back in the active input.
+                    if !session.cursor_hidden && session.cursor_show(false).is_err() return 1;
+                    if canvas.render_at(&session, 0, 0).is_err() return 1;
+                    if caret.x >= 0 {
+                        if session.cursor_to(cast(s64) caret.x, cast(s64) caret.y).is_err() return 1;
+                        if session.cursor_show(true).is_err() return 1;
                     }
-                    _ = session.cursor_show(caret.x >= 0);
-                    if caret.x >= 0 _ = session.cursor_to(cast(s64) caret.x, cast(s64) caret.y);
-                    _ = session.flush();
                     dirty = false;
                     reset_temporary_storage();
                 }
@@ -164,10 +164,8 @@ rne_run :: (app: *Rne_App) -> s32 {
                     quit = rne_key(app, event.key, page);
                     dirty = true;
                 }
-                if event.kind == .Mouse {
-                    rne_mouse(app, event.mouse, canvas.width, canvas.height);
+                if event.kind == .Mouse && rne_mouse(app, event.mouse, canvas.width, canvas.height)
                     dirty = true;
-                }
                 if event.kind == .Resize dirty = true;
             }
     }

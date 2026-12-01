@@ -521,16 +521,20 @@ rne_field :: (
         if input.handle_key(key) rne_recompute(app);
         return false;
     }
-    rne_mouse :: (app: *Rne_App, mouse: Terminal_Mouse_Event, width: ssize, height: ssize) {
-        if app.modal != .None || !mouse.pressed return;
+    // Report whether the event changed anything that needs painting.
+    rne_mouse :: (app: *Rne_App, mouse: Terminal_Mouse_Event, width: ssize, height: ssize) -> bool {
+        if app.modal != .None || !mouse.pressed || mouse.moved return false;
+        previous_cursor := app.cursor;
+        if mouse.button == .Wheel_Up || mouse.button == .Wheel_Down {
+            if mouse.button == .Wheel_Up app.cursor = (app.cursor - 3).max(0);
+            else app.cursor = (app.cursor + 3).min((app.files.count - 1).max(0));
+            return app.cursor != previous_cursor;
+        }
+        if mouse.button != .Left return false;
+        previous_focus := app.focus;
         layout := rne_layout(width, height);
         x := cast(ssize) mouse.x;
         y := cast(ssize) mouse.y;
-        if mouse.button == .Wheel_Up app.cursor = (app.cursor - 3).max(0);
-        if mouse.button == .Wheel_Down app.cursor = (app.cursor + 3).min(
-            (app.files.count - 1).max(0)
-        );
-        if mouse.button != .Left || mouse.moved return;
         if rne_inside(layout.search, x, y) app.focus = .Search;
         else if rne_inside(layout.replacement, x, y) app.focus = .Replace;
         else if rne_inside(layout.list, x, y) {
@@ -541,9 +545,11 @@ rne_field :: (
                 if x < 5 {
                     app.files[index].selected = !app.files[index].selected;
                     rne_recompute(app);
+                    return true;
                 }
             }
         }
+        return app.focus != previous_focus || app.cursor != previous_cursor;
     }
 }
 rne_inside :: (rect: Rne_Rect, x: ssize, y: ssize) -> bool {
